@@ -87,6 +87,13 @@ done
 | [graphql](graphql/SKILL.md) | GraphQL queries (Hasura) |
 | [postgres](postgres/SKILL.md) | PostgreSQL queries |
 
+### Agents
+
+| Skill | Description |
+|-------|-------------|
+| [claude](claude/SKILL.md) | Ask Claude Code for a second opinion |
+| [codex](codex/SKILL.md) | Ask OpenAI Codex for a second opinion |
+
 ## Skill Format
 
 Each skill follows the pi/Claude Code format:
