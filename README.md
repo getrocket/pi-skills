@@ -77,6 +77,7 @@ done
 | [betterstack](betterstack/SKILL.md) | BetterStack log querying, source management, and ClickHouse queries |
 | [bugsnag](bugsnag/SKILL.md) | Bugsnag error tracking — browse errors, inspect events, manage status |
 | [linear](linear/SKILL.md) | Linear issue tracking — create, search, update, and comment on issues |
+| [mixpanel](mixpanel/SKILL.md) | Mixpanel analytics — raw event export, insights/funnels/retention queries, and the Mixpanel MCP tools |
 
 ### Database & API
 
@@ -127,6 +128,7 @@ Some skills require additional setup. Generally, the agent will walk you through
 - **betterstack**: Requires `BETTERSTACK_API_TOKEN` and optionally `BETTERSTACK_GLOBAL_TOKEN`.
 - **bugsnag**: Requires `BUGSNAG_AUTH_TOKEN`.
 - **linear**: Requires `LINEAR_API_KEY`.
+- **mixpanel**: Requires `MIXPANEL_DEV_MCP_USERNAME` and `MIXPANEL_DEV_MCP_SECRET` (a service account with the Analyst role).
 - **bigquery**: Requires `GOOGLE_APPLICATION_CREDENTIALS`.
 - **clickhouse**: Requires `CLICKHOUSE_URL`.
 - **graphql**: Requires `GRAPHQL_ENDPOINT`.
