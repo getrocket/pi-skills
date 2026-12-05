@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+
+// Runs a Gemini conversation through the Antigravity server that the desktop app keeps in this
+// machine, so the conversation shows in the app's sidebar. Conversations started with `agy` live in
+// a separate store that the app lists only as "from CLI" and cannot open. When that server isn't
+// running, this falls back to `agy`.
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+
+const DEFAULT_MODEL = 'gemini-4-neon-xhigh'
+const POLL_MS = 5000
+const GEMINI_HOME = path.join(os.homedir(), '.gemini')
+const APP_DATA = path.join(GEMINI_HOME, 'antigravity')
+const CLI_DATA = path.join(GEMINI_HOME, 'antigravity-cli')
+
+const USAGE = `Usage:
+  antigravity-conversation.mjs start -o ANSWER [--title TITLE] [--model SLUG] [--timeout DURATION] < brief.md
+  antigravity-conversation.mjs resume CONVERSATION_ID -o ANSWER [--model SLUG] [--timeout DURATION] < follow-up.md
+
+Prints the conversation id, then writes Gemini's final reply to ANSWER.
+The title defaults to the brief's first line. --model defaults to ${DEFAULT_MODEL}.
+DURATION is like 30m or 2h; unlimited by default.`
+
+function die(msg) {
+    console.error(msg)
+    process.exit(1)
+}
+
+function parseDuration(text) {
+    if (!text) return 0
+    const m = /^(\d+)(s|m|h)$/.exec(text)
+    if (!m) die(`--timeout takes a duration like 30m or 2h, not "${text}".`)
+    return Number(m[1]) * { s: 1000, m: 60000, h: 3600000 }[m[2]]
+}
+
+// ── The desktop app's server ────────────────────────────────────────────────
+
+// The app writes ls_<hash>.json with the server's port and CSRF token. The file outlives the
+// server across container restarts, so a server only counts once it answers.
+async function findAppServer() {
+    const dir = path.join(APP_DATA, 'daemon')
+    const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^ls_[0-9a-f]+\.json$/.test(f)) : []
+    for (const file of files) {
+        try {
+            const { httpPort, csrfToken } = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))
+            const server = { baseUrl: `http://127.0.0.1:${httpPort}`, csrfToken }
+            await callConversations(server, 'ListConversations', { pageSize: 1 })
+            return server
+        } catch {
+            // Stale or unreadable discovery file: try the next one.
+        }
+    }
+    return null
+}
+
+async function post(server, url, csrfHeader, body) {
+    const res = await fetch(`${server.baseUrl}/${url}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', [csrfHeader]: server.csrfToken },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(60000),
+    })
+    const text = await res.text()
+    if (!res.ok) throw new Error(`${url}: HTTP ${res.status} ${text.slice(0, 500)}`)
+    return text ? JSON.parse(text) : {}
+}
+
+// ConversationService is Antigravity's documented API for scripts (its built-in "conversations" skill).
+function callConversations(server, method, body) {
+    return post(server, `product.v1.ConversationService/${method}`, 'x-antigravity-csrf-token', body)
+}
+
+// ConversationService has no "send a message" call; this is the call the app's UI uses for follow-ups.
+function sendFollowUp(server, conversationId, text) {
+    return post(server, 'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
+        'x-codeium-csrf-token', { cascadeId: conversationId, items: [{ text }] })
+}
+
+function readSteps(conversationId) {
+    const file = path.join(APP_DATA, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl')
+    if (!fs.existsSync(file)) return []
+    return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).flatMap((line) => {
+        try {
+            return [JSON.parse(line)]
+        } catch {
+            return [] // a line still being written
+        }
+    })
+}
+
+const countUserInputs = (steps) => steps.filter((s) => s.type === 'USER_INPUT').length
+
+// Waits until the conversation is idle with a reply to the newest message, then returns that reply.
+async function waitForReply(server, conversationId, userInputsBefore, timeoutMs) {
+    const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity
+    for (;;) {
+        const { state } = await callConversations(server, 'GetConversation', { conversationId })
+        const steps = readSteps(conversationId)
+        const lastInput = steps.findLastIndex((s) => s.type === 'USER_INPUT')
+        const answered = countUserInputs(steps) > userInputsBefore && lastInput < steps.length - 1
+        if (state?.runState === 'RUN_STATE_IDLE' && answered) {
+            const after = steps.slice(lastInput + 1)
+            const reply = after.filter((s) => s.type === 'PLANNER_RESPONSE' && typeof s.content === 'string' && s.content.trim()).pop()
+            if (reply) return reply.content
+            const last = after[after.length - 1]
+            die(`Conversation ${conversationId} stopped without a reply (last step: ${last.type} ${last.status || ''}).`)
+        }
+        if (Date.now() > deadline) {
+            die(`Timed out; conversation ${conversationId} is still running in Antigravity. `
+                + 'An approval request in the app can also hold it: check its permission settings.')
+        }
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+    }
+}
+
+// The app's server starts conversations in the home directory, with no workspace, and Gemini's
+// instructions then send new files to a scratch folder. Tell it where the work is.
+function withWorkingDirectory(brief) {
+    const cwd = process.cwd()
+    return `Work in ${cwd}: run commands from there, and read, create and edit files there (not in a scratch folder).\n\n${brief}`
+}
+
+// ── agy fallback ────────────────────────────────────────────────────────────
+
+function runAgy(text, opts, conversationId) {
+    const args = ['-p', text, '--model', opts.model || DEFAULT_MODEL, '--dangerously-skip-permissions', '--output-format', 'json']
+    if (conversationId) args.push('--conversation', conversationId)
+    if (opts.timeout) args.push('--print-timeout', opts.timeout)
+    const run = spawnSync('agy', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] })
+    if (run.error) die(`Could not run agy: ${run.error.message}`)
+    let result
+    try {
+        result = JSON.parse(run.stdout)
+    } catch {
+        die(`agy exited ${run.status} without a JSON result:\n${run.stdout.slice(0, 1000)}`)
+    }
+    if (result.conversation_id) console.log(result.conversation_id)
+    if (result.status !== 'SUCCESS' || !result.response) {
+        die(`agy ${result.status || 'failed'}: ${result.error || result.finished_reason || 'empty response'}`)
+    }
+    return result.response
+}
+
+// ── CLI ─────────────────────────────────────────────────────────────────────
+
+function parseArgs(argv) {
+    const opts = { positional: [] }
+    const flags = { '-o': 'output', '--output': 'output', '--title': 'title', '--model': 'model', '--timeout': 'timeout' }
+    for (let i = 0; i < argv.length; i++) {
+        if (flags[argv[i]]) opts[flags[argv[i]]] = argv[++i]
+        else if (argv[i] === '-h' || argv[i] === '--help') opts.help = true
+        else if (argv[i].startsWith('-')) die(`Unknown option ${argv[i]}\n\n${USAGE}`)
+        else opts.positional.push(argv[i])
+    }
+    return opts
+}
+
+async function start(text, opts) {
+    const server = await findAppServer()
+    if (!server) {
+        console.error('Antigravity\'s server is not running here (the desktop app starts it when it connects), '
+            + 'so this conversation runs in agy and will not show in the app.')
+        return runAgy(text, opts)
+    }
+    const title = (opts.title || text.split('\n').find((line) => line.trim()) || '').replace(/^#+\s*/, '').trim()
+    const { conversation } = await callConversations(server, 'CreateConversation', {
+        title: title.slice(0, 120),
+        model: opts.model || DEFAULT_MODEL,
+        prompt: [{ text: withWorkingDirectory(text) }],
+    })
+    console.log(conversation.id)
+    return waitForReply(server, conversation.id, 0, parseDuration(opts.timeout))
+}
+
+async function resume(conversationId, text, opts) {
+    if (fs.existsSync(path.join(CLI_DATA, 'conversations', `${conversationId}.db`))) return runAgy(text, opts, conversationId)
+    if (!fs.existsSync(path.join(APP_DATA, 'conversations', `${conversationId}.db`))) {
+        die(`No Antigravity conversation ${conversationId} on this machine.`)
+    }
+    const server = await findAppServer()
+    if (!server) die('This conversation belongs to the Antigravity app, whose server is not running here. Connect the app to this machine once, then retry.')
+    if (opts.model) console.error('--model is ignored on follow-ups in the app: the conversation keeps its model.')
+    console.log(conversationId)
+    const before = countUserInputs(readSteps(conversationId))
+    await sendFollowUp(server, conversationId, text)
+    return waitForReply(server, conversationId, before, parseDuration(opts.timeout))
+}
+
+const [command, ...rest] = process.argv.slice(2)
+const opts = parseArgs(rest)
+if (!command || command === '-h' || command === '--help' || opts.help) {
+    console.log(USAGE)
+    process.exit(0)
+}
+if (!['start', 'resume'].includes(command)) die(`Unknown command "${command}"\n\n${USAGE}`)
+if (!opts.output) die(`-o ANSWER is required.\n\n${USAGE}`)
+if (command === 'resume' && !opts.positional[0]) die('resume needs a CONVERSATION_ID.')
+parseDuration(opts.timeout)
+
+const text = fs.readFileSync(0, 'utf8')
+if (!text.trim()) die('The brief on stdin is empty.')
+
+const answer = command === 'start' ? await start(text, opts) : await resume(opts.positional[0], text, opts)
+fs.writeFileSync(opts.output, answer.endsWith('\n') ? answer : answer + '\n')

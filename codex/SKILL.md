@@ -17,36 +17,40 @@ Set the assignment in the brief, not by removing capabilities:
 - For implementation, tell Codex what to change and verify. It has the same access as the caller; do not impose a review-only role or require it to return a patch instead of doing authorized work.
 - Tell Codex explicitly that it has full workspace access and where relevant project instructions, skills, and database helpers are located. Access is not permission to perform unrelated work.
 
-Use the normal full-access invocation below. Do not add a sandbox mode, `--approve-for-me`, or flags disabling configured integrations merely because the task is a review. Codex's sandbox cannot start in this container, so a sandboxed run fails every command.
+The script below runs Codex with approvals off and no sandbox, like `--dangerously-bypass-approvals-and-sandbox`. Do not switch to a sandboxed or approval mode, or disable configured integrations, merely because the task is a review. Codex's sandbox cannot start in this container, so a sandboxed run fails every command.
 
 ## Usage
 
-Give every thread a descriptive name beginning with `[<your agent> assist]`, for example `[claude assist] Agent persistence review` or `[gemini assist] Agent persistence review`. `codex exec` has no name flag, so make the name the first line of the brief, and keep the thread saved so the user can identify and resume the conversation. Codex leaves `codex exec` threads out of its resume list by default, so give the user the thread id: `codex resume <thread-id>` opens it, and `codex resume --include-non-interactive` lists it.
+`scripts/codex-thread.mjs` in this skill's directory runs each turn through `codex app-server`. Its threads show in the Codex desktop app connected to this machine, where the user can open and continue them, and in `codex resume`. Threads started with `codex exec` show in neither, so don't use `codex exec` for delegated work.
+
+Give every thread a descriptive name beginning with `[<your agent> assist]`, for example `[claude assist] Agent persistence review` or `[gemini assist] Agent persistence review`. The script names the thread after the brief's first line, so start the brief with the name. Give the user the name and the thread id.
 
 ```bash
-# Ask: brief on stdin, answer in answer.md
-codex exec --dangerously-bypass-approvals-and-sandbox --json -o answer.md - < brief.md > events.jsonl
-head -1 events.jsonl | jq -r .thread_id
+# Run from the repo: Codex works in the current directory. SKILL_DIR is this SKILL.md's directory.
+# Ask: brief on stdin, answer in answer.md; prints the thread id
+"$SKILL_DIR/scripts/codex-thread.mjs" start -o answer.md < brief.md
 
 # Follow up on the same thread
-codex exec resume --dangerously-bypass-approvals-and-sandbox -o answer.md <thread-id> - < follow-up.md
+"$SKILL_DIR/scripts/codex-thread.mjs" resume <thread-id> -o answer.md < follow-up.md
 ```
 
-Choose the name for the actual assignment rather than copying the example verbatim. Do not use `--ephemeral` for delegated work.
+Choose the name for the actual assignment rather than copying the example verbatim.
 
 ### Options
 
-- `-c model_reasoning_effort='"high"'` — `low`, `medium`, `high`, `xhigh` or `max` (default: `~/.codex/config.toml`)
-- `-m MODEL` — model for this call; honor an explicitly requested model and effort on follow-ups too.
+- `--effort LEVEL` — `low`, `medium`, `high`, `xhigh` or `max` (default: `~/.codex/config.toml`)
+- `--model MODEL` — model for this call; honor an explicitly requested model and effort on follow-ups too.
+- `--name NAME` — thread name, when it isn't the brief's first line.
+- `--events FILE` — append the raw app-server messages, for debugging a failed run.
 
 ## Working together
 
-- Keep `--dangerously-bypass-approvals-and-sandbox`: Codex's sandbox can't start in this container, and without the flag every command Codex runs fails. It does not expand the user's task authorization or override project instructions.
-- Run from the repo. Keep briefs, answers and `events.jsonl` in a temp directory and pass their full paths.
+- Codex's full access does not expand the user's task authorization or override project instructions.
+- Run from the repo. Keep briefs and answers in a temp directory and pass their full paths.
 - Codex knows nothing about this conversation unless you supply it. Include the full relevant context: the task, user decisions, evidence, code paths, rejected approaches, and what is still uncertain. Leave your own conclusion out unless you want it challenged.
 - State who is asking and whether the assignment is review, investigation, or implementation. Mention relevant database access instead of assuming code alone supplies enough evidence. Use configured credentials without printing them.
 - Run it in the background and wait for it to finish; a maximum-effort review can take many minutes. Do not interrupt a healthy run merely because it is taking time.
-- A thread has one writer at a time: a follow-up fails with `already has an active writer` while the user has the thread open.
+- Once the desktop app has connected to this machine, the script runs through the app's own Codex server: the user can watch the thread live, and follow-ups don't conflict with the app. Before that, it starts a private server, and a follow-up fails with `already has an active writer` while the user has the thread open in the app.
 - Check `git status` and the resulting diff afterwards. For a review, confirm it remained unchanged; for implementation, inspect Codex's changes and validation results. Account for concurrent user work.
 - Verify its claims against code or data before relying on them. If you still disagree after two follow-ups, give the user both positions.
 - Not signed in: ask the user to run `codex login`. Logins are per checkout.
