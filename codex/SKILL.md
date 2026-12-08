@@ -27,14 +27,22 @@ Give every thread a descriptive name beginning with `[<your agent> assist]`, for
 
 ```bash
 # Run from the repo: Codex works in the current directory. SKILL_DIR is this SKILL.md's directory.
-# Ask: brief on stdin, answer in answer.md; prints the thread id
-"$SKILL_DIR/scripts/codex-thread.mjs" start -o answer.md < brief.md
+# Ask: prints the thread id on stderr and Codex's reply on stdout
+"$SKILL_DIR/scripts/codex-thread.mjs" start <<'BRIEF'
+[claude assist] Agent persistence review
+...
+BRIEF
 
 # Follow up on the same thread
-"$SKILL_DIR/scripts/codex-thread.mjs" resume <thread-id> -o answer.md < follow-up.md
+"$SKILL_DIR/scripts/codex-thread.mjs" resume <thread-id> <<'BRIEF'
+...
+BRIEF
+
+# Print every message sent in the thread, with Codex's reply to each
+"$SKILL_DIR/scripts/codex-thread.mjs" show <thread-id>
 ```
 
-Choose the name for the actual assignment rather than copying the example verbatim.
+Choose the name for the actual assignment rather than copying the example verbatim. Keep the brief under 128 KiB, the Linux limit for a single command argument: point Codex at files and logs instead of pasting them.
 
 ### Options
 
@@ -46,7 +54,7 @@ Choose the name for the actual assignment rather than copying the example verbat
 ## Working together
 
 - Codex's full access does not expand the user's task authorization or override project instructions.
-- Run from the repo. Keep briefs and answers in a temp directory and pass their full paths.
+- Run from the repo. Pass the brief in a quoted heredoc and read the reply from the command's output. Don't save briefs, replies or run logs to files: the thread keeps them, and `show` prints them again, for example after your context is compacted.
 - Codex knows nothing about this conversation unless you supply it. Include the full relevant context: the task, user decisions, evidence, code paths, rejected approaches, and what is still uncertain. Leave your own conclusion out unless you want it challenged.
 - State who is asking and whether the assignment is review, investigation, or implementation. Mention relevant database access instead of assuming code alone supplies enough evidence. Use configured credentials without printing them.
 - Run it in the background and wait for it to finish; a maximum-effort review can take many minutes. Do not interrupt a healthy run merely because it is taking time.

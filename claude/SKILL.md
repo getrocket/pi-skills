@@ -21,18 +21,22 @@ Use the normal full-access invocation below. Do not add tool allowlists/denylist
 
 ## Usage
 
-Give every session a descriptive name beginning with `[<your agent> assist]`, for example `[codex assist] Agent persistence review` or `[gemini assist] Agent persistence review`. Set it with `--name` and keep session persistence enabled so the user can identify and resume the conversation. The redirected input and output make the run non-interactive, and Claude leaves non-interactive sessions out of its resume list, so give the user the name: `claude --resume "<name>"` opens it.
+Give every session a descriptive name beginning with `[<your agent> assist]`, for example `[codex assist] Agent persistence review` or `[gemini assist] Agent persistence review`. Set it with `--name` and keep session persistence enabled so the user can identify and resume the conversation. `-p` makes the run non-interactive, and Claude leaves non-interactive sessions out of its resume list, so give the user the name: `claude --resume "<name>"` opens it.
 
 ```bash
-# Ask: brief on stdin, answer in answer.md
+# Ask: brief on stdin, Claude's reply on stdout
 ID=$(cat /proc/sys/kernel/random/uuid)
-claude --dangerously-skip-permissions --name "[codex assist] Agent persistence review" --session-id "$ID" < brief.md > answer.md
+claude -p --dangerously-skip-permissions --name "[codex assist] Agent persistence review" --session-id "$ID" <<'BRIEF'
+...
+BRIEF
 
 # Follow up on the same named session
-claude --dangerously-skip-permissions --resume "$ID" < follow-up.md > answer.md
+claude -p --dangerously-skip-permissions --resume "$ID" <<'BRIEF'
+...
+BRIEF
 ```
 
-Choose the name for the actual assignment rather than copying the example verbatim. Preserve it on follow-ups, or use `--name` to name a previously unnamed session. Do not use `--no-session-persistence` for delegated work.
+Choose the name for the actual assignment rather than copying the example verbatim. Preserve it on follow-ups, or use `--name` to name a previously unnamed session. Do not use `--no-session-persistence` for delegated work. Keep the brief under 128 KiB, the Linux limit for a single command argument: point Claude at files and logs instead of pasting them.
 
 ### Options
 
@@ -43,7 +47,7 @@ Choose the name for the actual assignment rather than copying the example verbat
 ## Working together
 
 - Keep `--dangerously-skip-permissions`: it lets Claude use its tools without permission prompts that nobody can answer in a non-interactive run. It does not expand the user's task authorization or override project instructions.
-- Run from the repo. Keep briefs and answers in a temp directory and pass their full paths.
+- Run from the repo. Pass the brief in a quoted heredoc and read the reply from the command's output. Don't save briefs, replies or run logs to files.
 - Claude knows nothing about this conversation unless you supply it. Include the full relevant context: the task, user decisions, evidence, code paths, rejected approaches, and what is still uncertain. Leave your own conclusion out unless you want it challenged.
 - State who is asking and whether the assignment is review, investigation, or implementation. Mention relevant database access instead of assuming code alone supplies enough evidence. Use configured credentials without printing them.
 - Wait for the command to finish; a maximum-effort review can take many minutes. Do not interrupt a healthy run merely because it is taking time.

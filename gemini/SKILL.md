@@ -28,16 +28,24 @@ Give every conversation a descriptive name beginning with `[<your agent> assist]
 
 ```bash
 # Run from the repo: Gemini is told to work in the current directory. SKILL_DIR is this SKILL.md's directory.
-# Ask: brief on stdin, answer in answer.md; prints the conversation id
-"$SKILL_DIR/scripts/antigravity-conversation.mjs" start -o answer.md < brief.md
+# Ask: prints the conversation id on stderr and Gemini's reply on stdout
+"$SKILL_DIR/scripts/antigravity-conversation.mjs" start <<'BRIEF'
+[claude assist] Agent persistence review
+...
+BRIEF
 
 # Follow up in the same conversation
-"$SKILL_DIR/scripts/antigravity-conversation.mjs" resume <conversation-id> -o answer.md < follow-up.md
+"$SKILL_DIR/scripts/antigravity-conversation.mjs" resume <conversation-id> <<'BRIEF'
+...
+BRIEF
+
+# Print every message sent in the conversation, with Gemini's reply to each
+"$SKILL_DIR/scripts/antigravity-conversation.mjs" show <conversation-id>
 ```
 
 The app's server starts a conversation in the home directory with no workspace, so the script adds a line telling Gemini to work in the directory you ran it from. Running it from the repo is enough; the brief doesn't need to repeat it.
 
-Choose the name for the actual assignment rather than copying the example verbatim. With the `agy` fallback, the brief travels as one argument, which Linux caps at 128 KiB: point Gemini at files and logs instead of pasting them.
+Choose the name for the actual assignment rather than copying the example verbatim. Keep the brief under 128 KiB, the Linux limit for a single command argument: point Gemini at files and logs instead of pasting them.
 
 ### Options
 
@@ -49,7 +57,7 @@ Choose the name for the actual assignment rather than copying the example verbat
 
 - Gemini's full access does not expand the user's task authorization or override project instructions.
 - In the app, Gemini follows the app's permission settings. If the user makes them stricter, a run can wait for an approval nobody sees: pass `--timeout`, and tell the user if it times out.
-- Run from the repo. Keep briefs and answers in a temp directory and pass their full paths.
+- Run from the repo. Pass the brief in a quoted heredoc and read the reply from the command's output. Don't save briefs, replies or run logs to files: the conversation keeps them, and `show` prints them again, for example after your context is compacted.
 - Gemini knows nothing about this conversation unless you supply it. Include the full relevant context: the task, user decisions, evidence, code paths, rejected approaches, and what is still uncertain. Leave your own conclusion out unless you want it challenged.
 - State who is asking and whether the assignment is review, discussion, investigation, or implementation. Mention relevant database access instead of assuming code alone supplies enough evidence. Use configured credentials without printing them.
 - Run it in the background and wait for it to finish; a high-effort review can take many minutes. Do not interrupt a healthy run merely because it is taking time.

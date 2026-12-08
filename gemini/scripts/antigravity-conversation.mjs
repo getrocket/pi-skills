@@ -17,12 +17,14 @@ const APP_DATA = path.join(GEMINI_HOME, 'antigravity')
 const CLI_DATA = path.join(GEMINI_HOME, 'antigravity-cli')
 
 const USAGE = `Usage:
-  antigravity-conversation.mjs start -o ANSWER [--title TITLE] [--model SLUG] [--timeout DURATION] < brief.md
-  antigravity-conversation.mjs resume CONVERSATION_ID -o ANSWER [--model SLUG] [--timeout DURATION] < follow-up.md
+  antigravity-conversation.mjs start [--title TITLE] [--model SLUG] [--timeout DURATION] < brief
+  antigravity-conversation.mjs resume CONVERSATION_ID [--model SLUG] [--timeout DURATION] < follow-up
+  antigravity-conversation.mjs show CONVERSATION_ID
 
-Prints the conversation id, then writes Gemini's final reply to ANSWER.
+start and resume print the conversation id on stderr and Gemini's final reply on stdout.
 The title defaults to the brief's first line. --model defaults to ${DEFAULT_MODEL}.
-DURATION is like 30m or 2h; unlimited by default.`
+DURATION is like 30m or 2h; unlimited by default.
+show prints each message sent in the conversation, with Gemini's reply to it.`
 
 function die(msg) {
     console.error(msg)
@@ -79,8 +81,12 @@ function sendFollowUp(server, conversationId, text) {
         'x-codeium-csrf-token', { cascadeId: conversationId, items: [{ text }] })
 }
 
-function readSteps(conversationId) {
-    const file = path.join(APP_DATA, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl')
+// The app and agy write the same transcript format, each under its own data directory.
+const transcriptPath = (dataDir, conversationId) =>
+    path.join(dataDir, 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl')
+
+function readSteps(conversationId, dataDir = APP_DATA) {
+    const file = transcriptPath(dataDir, conversationId)
     if (!fs.existsSync(file)) return []
     return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).flatMap((line) => {
         try {
@@ -93,6 +99,21 @@ function readSteps(conversationId) {
 
 const countUserInputs = (steps) => steps.filter((s) => s.type === 'USER_INPUT').length
 
+// Gemini's reply to a message is its last non-empty response before the next message.
+const lastResponse = (steps) =>
+    steps.filter((s) => s.type === 'PLANNER_RESPONSE' && typeof s.content === 'string' && s.content.trim()).pop()?.content
+
+// Each message sent in the conversation, then Gemini's reply to it.
+function formatConversation(steps) {
+    const inputs = steps.flatMap((s, i) => (s.type === 'USER_INPUT' ? [i] : []))
+    return inputs.map((start, n) => {
+        // The server wraps each message in <USER_REQUEST> and appends metadata such as the time.
+        const sent = /<USER_REQUEST>\n?([\s\S]*?)\s*<\/USER_REQUEST>/.exec(steps[start].content)?.[1] ?? steps[start].content
+        const reply = lastResponse(steps.slice(start + 1, inputs[n + 1]))
+        return `## Sent\n\n${sent.trim()}\n\n## Gemini\n\n${reply?.trim() || '(no reply)'}\n`
+    }).join('\n')
+}
+
 // Waits until the conversation is idle with a reply to the newest message, then returns that reply.
 async function waitForReply(server, conversationId, userInputsBefore, timeoutMs) {
     const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity
@@ -103,8 +124,8 @@ async function waitForReply(server, conversationId, userInputsBefore, timeoutMs)
         const answered = countUserInputs(steps) > userInputsBefore && lastInput < steps.length - 1
         if (state?.runState === 'RUN_STATE_IDLE' && answered) {
             const after = steps.slice(lastInput + 1)
-            const reply = after.filter((s) => s.type === 'PLANNER_RESPONSE' && typeof s.content === 'string' && s.content.trim()).pop()
-            if (reply) return reply.content
+            const reply = lastResponse(after)
+            if (reply) return reply
             const last = after[after.length - 1]
             die(`Conversation ${conversationId} stopped without a reply (last step: ${last.type} ${last.status || ''}).`)
         }
@@ -137,7 +158,7 @@ function runAgy(text, opts, conversationId) {
     } catch {
         die(`agy exited ${run.status} without a JSON result:\n${run.stdout.slice(0, 1000)}`)
     }
-    if (result.conversation_id) console.log(result.conversation_id)
+    if (result.conversation_id) console.error(`conversation ${result.conversation_id}`)
     if (result.status !== 'SUCCESS' || !result.response) {
         die(`agy ${result.status || 'failed'}: ${result.error || result.finished_reason || 'empty response'}`)
     }
@@ -148,7 +169,7 @@ function runAgy(text, opts, conversationId) {
 
 function parseArgs(argv) {
     const opts = { positional: [] }
-    const flags = { '-o': 'output', '--output': 'output', '--title': 'title', '--model': 'model', '--timeout': 'timeout' }
+    const flags = { '--title': 'title', '--model': 'model', '--timeout': 'timeout' }
     for (let i = 0; i < argv.length; i++) {
         if (flags[argv[i]]) opts[flags[argv[i]]] = argv[++i]
         else if (argv[i] === '-h' || argv[i] === '--help') opts.help = true
@@ -171,7 +192,7 @@ async function start(text, opts) {
         model: opts.model || DEFAULT_MODEL,
         prompt: [{ text: withWorkingDirectory(text) }],
     })
-    console.log(conversation.id)
+    console.error(`conversation ${conversation.id}`)
     return waitForReply(server, conversation.id, 0, parseDuration(opts.timeout))
 }
 
@@ -183,10 +204,16 @@ async function resume(conversationId, text, opts) {
     const server = await findAppServer()
     if (!server) die('This conversation belongs to the Antigravity app, whose server is not running here. Connect the app to this machine once, then retry.')
     if (opts.model) console.error('--model is ignored on follow-ups in the app: the conversation keeps its model.')
-    console.log(conversationId)
+    console.error(`conversation ${conversationId}`)
     const before = countUserInputs(readSteps(conversationId))
     await sendFollowUp(server, conversationId, text)
     return waitForReply(server, conversationId, before, parseDuration(opts.timeout))
+}
+
+function show(conversationId) {
+    const dataDir = [APP_DATA, CLI_DATA].find((dir) => fs.existsSync(transcriptPath(dir, conversationId)))
+    if (!dataDir) die(`No Antigravity conversation ${conversationId} on this machine.`)
+    return formatConversation(readSteps(conversationId, dataDir))
 }
 
 const [command, ...rest] = process.argv.slice(2)
@@ -195,13 +222,17 @@ if (!command || command === '-h' || command === '--help' || opts.help) {
     console.log(USAGE)
     process.exit(0)
 }
-if (!['start', 'resume'].includes(command)) die(`Unknown command "${command}"\n\n${USAGE}`)
-if (!opts.output) die(`-o ANSWER is required.\n\n${USAGE}`)
-if (command === 'resume' && !opts.positional[0]) die('resume needs a CONVERSATION_ID.')
+if (!['start', 'resume', 'show'].includes(command)) die(`Unknown command "${command}"\n\n${USAGE}`)
+const conversationArg = opts.positional[0]
+if (command !== 'start' && !conversationArg) die(`${command} needs a CONVERSATION_ID.`)
 parseDuration(opts.timeout)
 
-const text = fs.readFileSync(0, 'utf8')
-if (!text.trim()) die('The brief on stdin is empty.')
-
-const answer = command === 'start' ? await start(text, opts) : await resume(opts.positional[0], text, opts)
-fs.writeFileSync(opts.output, answer.endsWith('\n') ? answer : answer + '\n')
+let answer
+if (command === 'show') {
+    answer = show(conversationArg)
+} else {
+    const text = fs.readFileSync(0, 'utf8')
+    if (!text.trim()) die('The brief on stdin is empty.')
+    answer = command === 'start' ? await start(text, opts) : await resume(conversationArg, text, opts)
+}
+process.stdout.write(answer.endsWith('\n') ? answer : answer + '\n')

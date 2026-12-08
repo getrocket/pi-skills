@@ -12,11 +12,13 @@ import readline from 'node:readline'
 import { spawn } from 'node:child_process'
 
 const USAGE = `Usage:
-  codex-thread.mjs start  -o ANSWER [--name NAME] [--model M] [--effort E] [--events FILE] < brief.md
-  codex-thread.mjs resume THREAD_ID -o ANSWER [--model M] [--effort E] [--events FILE] < follow-up.md
+  codex-thread.mjs start [--name NAME] [--model M] [--effort E] [--events FILE] < brief
+  codex-thread.mjs resume THREAD_ID [--model M] [--effort E] [--events FILE] < follow-up
+  codex-thread.mjs show THREAD_ID
 
-Prints the thread id, then writes Codex's final message to ANSWER.
-The thread name defaults to the brief's first line.`
+start and resume print the thread id on stderr and Codex's final message on stdout.
+The thread name defaults to the brief's first line.
+show prints each message sent in the thread, with Codex's reply to it.`
 
 // Same effect as `--dangerously-bypass-approvals-and-sandbox`: the container can't start Codex's sandbox.
 const FULL_ACCESS = { approvalPolicy: 'never', sandbox: 'danger-full-access' }
@@ -217,11 +219,25 @@ function runTurn(client, threadId, text, opts) {
     })
 }
 
+// Each message sent in the thread, then Codex's final reply to it.
+function formatThread(thread) {
+    return (thread.turns || []).map((turn) => {
+        const items = turn.items || []
+        const sent = items.filter((item) => item.type === 'userMessage')
+            .flatMap((item) => item.content.filter((part) => part.type === 'text').map((part) => part.text))
+            .join('\n').trim()
+        const replies = items.filter((item) => item.type === 'agentMessage')
+        const reply = (replies.filter((item) => item.phase === 'final_answer').pop() || replies.pop())?.text
+        const status = turn.status === 'completed' ? '' : ` (${turn.status})`
+        return `## Sent\n\n${sent}\n\n## Codex${status}\n\n${reply?.trim() || '(no reply)'}\n`
+    }).join('\n')
+}
+
 // ── CLI ─────────────────────────────────────────────────────────────────────
 
 function parseArgs(argv) {
     const opts = { positional: [] }
-    const flags = { '-o': 'output', '--output': 'output', '--name': 'name', '--model': 'model', '--effort': 'effort', '--events': 'events' }
+    const flags = { '--name': 'name', '--model': 'model', '--effort': 'effort', '--events': 'events' }
     for (let i = 0; i < argv.length; i++) {
         if (flags[argv[i]]) opts[flags[argv[i]]] = argv[++i]
         else if (argv[i] === '-h' || argv[i] === '--help') opts.help = true
@@ -237,13 +253,12 @@ if (!command || command === '-h' || command === '--help' || opts.help) {
     console.log(USAGE)
     process.exit(0)
 }
-if (!['start', 'resume'].includes(command)) die(`Unknown command "${command}"\n\n${USAGE}`)
-if (!opts.output) die(`-o ANSWER is required.\n\n${USAGE}`)
+if (!['start', 'resume', 'show'].includes(command)) die(`Unknown command "${command}"\n\n${USAGE}`)
 const threadArg = opts.positional[0]
-if (command === 'resume' && !threadArg) die('resume needs a THREAD_ID.')
+if (command !== 'start' && !threadArg) die(`${command} needs a THREAD_ID.`)
 
-const text = fs.readFileSync(0, 'utf8')
-if (!text.trim()) die('The brief on stdin is empty.')
+const text = command === 'show' ? '' : fs.readFileSync(0, 'utf8')
+if (command !== 'show' && !text.trim()) die('The brief on stdin is empty.')
 
 const client = await connect(opts.events)
 await client.request('initialize', {
@@ -252,19 +267,23 @@ await client.request('initialize', {
 })
 client.notify('initialized')
 
-let threadId = threadArg
-if (command === 'start') {
-    const params = { cwd: process.cwd(), ...FULL_ACCESS }
-    if (opts.model) params.model = opts.model
-    threadId = (await client.request('thread/start', params)).thread.id
-    const name = (opts.name || text.split('\n').find((line) => line.trim()) || '').replace(/^#+\s*/, '').trim()
-    if (name) await client.request('thread/name/set', { threadId, name: name.slice(0, 120) })
+let answer
+if (command === 'show') {
+    const { thread } = await client.request('thread/read', { threadId: threadArg, includeTurns: true })
+    answer = formatThread(thread)
 } else {
-    await client.request('thread/resume', { threadId, excludeTurns: true, ...FULL_ACCESS })
+    let threadId = threadArg
+    if (command === 'start') {
+        const params = { cwd: process.cwd(), ...FULL_ACCESS }
+        if (opts.model) params.model = opts.model
+        threadId = (await client.request('thread/start', params)).thread.id
+        const name = (opts.name || text.split('\n').find((line) => line.trim()) || '').replace(/^#+\s*/, '').trim()
+        if (name) await client.request('thread/name/set', { threadId, name: name.slice(0, 120) })
+    } else {
+        await client.request('thread/resume', { threadId, excludeTurns: true, ...FULL_ACCESS })
+    }
+    console.error(`thread ${threadId}`)
+    answer = await runTurn(client, threadId, text, opts)
 }
-console.log(threadId)
-
-const answer = await runTurn(client, threadId, text, opts)
-fs.writeFileSync(opts.output, answer.endsWith('\n') || !answer ? answer : answer + '\n')
 client.close()
-process.exit(0)
+process.stdout.write(answer.endsWith('\n') || !answer ? answer : answer + '\n', () => process.exit(0))
