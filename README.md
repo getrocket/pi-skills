@@ -94,6 +94,7 @@ done
 |-------|-------------|
 | [claude](claude/SKILL.md) | Ask Claude Code for a second opinion |
 | [codex](codex/SKILL.md) | Ask OpenAI Codex for a second opinion |
+| [code-review](code-review/SKILL.md) | Review a change with two other agents and fix what holds up until clean, then exercise it end to end |
 
 ## Skill Format
 
