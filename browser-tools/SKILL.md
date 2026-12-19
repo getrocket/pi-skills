@@ -35,7 +35,9 @@ BROWSER_TARGET_ID=<tab-id> {baseDir}/browser-eval.js 'document.title'
 BROWSER_TARGET_ID=<tab-id> {baseDir}/browser-nav.js http://localhost:3000/orbit
 ```
 
-Tab order does not indicate focus or the newest tab. Commands that operate on an existing page require `BROWSER_TARGET_ID` when more than one tab exists. In a script, keep the `Page` returned by `newPage()` or call `getActivePage(browser, targetId)` explicitly. A missing ID fails rather than choosing another user's tab.
+Tab order does not indicate focus or the newest tab. Commands that operate on an existing page require `BROWSER_TARGET_ID` when more than one tab exists. In a script, keep the `Page` returned by `newPage()` or call `getActivePage(browser, targetId)` explicitly. A missing ID fails rather than choosing another user's tab. Tabs Chrome has unloaded to save memory are skipped: they aren't listed or counted until someone opens them in Chrome, so a page you need should be opened with `newPage()`.
+
+Close every tab you opened once you're done with it: in a script, `await page.close()` in `finally` before disconnecting; from the CLI, `BROWSER_TARGET_ID=<tab-id> {baseDir}/browser-nav.js --close` with the ID that `--new` printed. Never close a tab you didn't open. Chrome doesn't close tabs on its own, so leftovers pile up until Chrome unloads them.
 
 ## Keep one connection for a workflow
 
@@ -52,6 +54,7 @@ try {
     console.log(await page.title());
     // Continue this workflow using the same browser and page objects.
 } finally {
+    // Close any page you opened with browser.newPage() here; this one was already open.
     await browser.disconnect(); // Leave host Chrome running.
 }
 ```
@@ -91,9 +94,12 @@ Batch independent reads or actions; keep dependent navigation and state transiti
 Use these for individual operations; use the persistent script workflow above for a sequence. Set `BROWSER_TARGET_ID` for commands that use an existing tab.
 
 ```bash
-# Navigation; --new opens a tab and does not require an existing tab ID.
+# Navigation; --new opens a tab, prints its ID, and does not require an existing tab ID.
 {baseDir}/browser-nav.js https://example.com --new
 BROWSER_TARGET_ID=<tab-id> {baseDir}/browser-nav.js https://example.com --reload
+
+# Close a tab you opened, when you're done with it.
+BROWSER_TARGET_ID=<tab-id> {baseDir}/browser-nav.js --close
 
 # Evaluate JavaScript in the selected page.
 BROWSER_TARGET_ID=<tab-id> {baseDir}/browser-eval.js 'document.title'

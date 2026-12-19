@@ -14,15 +14,72 @@ async function resolveBrowserUrl() {
 
 export const BROWSER_URL = await resolveBrowserUrl();
 
+// Chrome unloads background tabs (Memory Saver, lazy session restore) and never attaches a page
+// under an unloaded tab, while Puppeteer's connect waits for one under every tab. Skipping those
+// tabs lets connect finish; they hold no live page to work with anyway.
+function isLoadedTarget(target) {
+	return !(target.type() === "tab" && target._subtype() === "unloaded");
+}
+
+// Puppeteer's connect resolves only once every open tab's page has attached under
+// that tab, so a stall names the tabs still missing a page, then the commands
+// Chrome never answered.
+function describeStall(unanswered, attached) {
+	const label = (sessionId) => {
+		const target = attached.get(sessionId);
+		return target ? `${target.type} ${target.url}` : "browser";
+	};
+	const tabsWithPage = new Set(
+		[...attached.values()].filter((target) => target.type === "page").map((target) => target.parent),
+	);
+	const stalledTabs = [...attached]
+		.filter(([sessionId, target]) => target.type === "tab" && !tabsWithPage.has(sessionId))
+		.map(([sessionId]) => `${label(sessionId)} (its page never attached)`);
+	const commands = [...unanswered.values()].map(
+		({ method, sessionId }) => `${method} on ${sessionId ? label(sessionId) : "browser"}`,
+	);
+	return [...stalledTabs, ...commands].join("; ") || "no unanswered commands";
+}
+
 // Own the transport so an attachment timeout can close the socket immediately,
-// even when Puppeteer has not returned a Browser to disconnect yet.
+// even when Puppeteer has not returned a Browser to disconnect yet. Until
+// attachment finishes, it records the CDP traffic describeStall needs.
 async function openTransport(endpoint) {
 	const socket = new WebSocket(endpoint);
+	const unanswered = new Map();
+	const attached = new Map();
+	let tracing = true;
 	const transport = {
-		send: (message) => socket.send(message),
+		send: (message) => {
+			if (tracing) {
+				const { id, method, sessionId } = JSON.parse(message);
+				unanswered.set(id, { method, sessionId });
+			}
+			socket.send(message);
+		},
 		close: () => socket.close(),
+		stopTracing: () => {
+			tracing = false;
+			unanswered.clear();
+			attached.clear();
+		},
+		describeStall: () => describeStall(unanswered, attached),
 	};
-	socket.addEventListener("message", (event) => transport.onmessage?.(event.data));
+	socket.addEventListener("message", (event) => {
+		if (tracing) {
+			const message = JSON.parse(event.data);
+			unanswered.delete(message.id);
+			if (message.method === "Target.attachedToTarget") {
+				const { sessionId, targetInfo } = message.params;
+				attached.set(sessionId, {
+					type: targetInfo.type,
+					url: targetInfo.url,
+					parent: message.sessionId,
+				});
+			}
+		}
+		transport.onmessage?.(event.data);
+	});
 	socket.addEventListener("close", () => transport.onclose?.());
 	let timer;
 	try {
@@ -79,22 +136,25 @@ async function openBrowser() {
 	}
 
 	let timer;
-	const connecting = puppeteer.connect({ transport, defaultViewport: null });
+	const connecting = puppeteer.connect({ transport, defaultViewport: null, targetFilter: isLoadedTarget });
 	try {
-		return await Promise.race([
+		const browser = await Promise.race([
 			connecting,
 			new Promise((_, reject) => {
 				timer = setTimeout(() => reject(new Error("Attachment timed out")), CONNECTION_TIMEOUT_MS);
 			}),
 		]);
+		transport.stopTracing();
+		return browser;
 	} catch (cause) {
+		const stall = transport.describeStall();
 		transport.close();
 		connecting.then(
 			(browser) => browser.disconnect(),
 			() => {},
 		);
 		throw new Error(
-			`Chrome HTTP and WebSocket connections succeeded at ${BROWSER_URL}, but Puppeteer attachment failed: ${cause.message}. Reuse one connection for the workflow; report a persistent attachment failure before changing host processes.`,
+			`Chrome HTTP and WebSocket connections succeeded at ${BROWSER_URL}, but Puppeteer attachment failed: ${cause.message}. Waiting on: ${stall}. Reuse one connection for the workflow; report a persistent attachment failure, with this message, before changing host processes.`,
 			{ cause },
 		);
 	} finally {
