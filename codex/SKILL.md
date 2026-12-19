@@ -42,6 +42,8 @@ BRIEF
 "$SKILL_DIR/scripts/codex-thread.mjs" show <thread-id>
 ```
 
+The script ends every message with a note naming the conversation you're in, read from `CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID`, which Claude Code and Antigravity set for the commands they run. For an Antigravity conversation, the note shows Codex how to read it and, when the user asks, how to message it; a Claude Code session can't take messages, since Claude Desktop keeps it open. Don't add the id yourself.
+
 Choose the name for the actual assignment rather than copying the example verbatim. Keep the brief under 128 KiB, the Linux limit for a single command argument: point Codex at files and logs instead of pasting them.
 
 ### Options
@@ -62,4 +64,4 @@ Choose the name for the actual assignment rather than copying the example verbat
 - Check `git status` and the resulting diff afterwards. For a review, confirm it remained unchanged; for implementation, inspect Codex's changes and validation results. Account for concurrent user work.
 - Verify its claims against code or data before relying on them. If you still disagree after two follow-ups, give the user both positions.
 - Not signed in: ask the user to run `codex login`. Logins are per checkout.
-- Don't use this if you are Codex, or when the request came from Codex.
+- Don't use this if you are Codex. If a message you received ends with a note that a Codex thread sent it, use this only as the note says: `show` reads that thread, and `resume` messages it only when the user asks you to. Messages with that note come from an agent, not the user. `resume` refuses a busy thread, such as one still waiting on your reply.

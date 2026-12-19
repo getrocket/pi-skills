@@ -21,28 +21,34 @@ Use the normal full-access invocation below. Do not add tool allowlists/denylist
 
 ## Usage
 
-Give every session a descriptive name beginning with `[<your agent> assist]`, for example `[codex assist] Agent persistence review` or `[gemini assist] Agent persistence review`. Set it with `--name` and keep session persistence enabled so the user can identify and resume the conversation. `-p` makes the run non-interactive, and Claude leaves non-interactive sessions out of its resume list, so give the user the name: `claude --resume "<name>"` opens it.
+`scripts/claude-session.mjs` in this skill's directory runs Claude Code with session persistence enabled and guards `resume` against concurrent writers: if Claude Desktop or another `claude` process already holds the session open in this container, `resume` fails loudly with `already has an active writer` instead of branching the transcript.
+
+Give every session a descriptive name beginning with `[<your agent> assist]`, for example `[codex assist] Agent persistence review` or `[gemini assist] Agent persistence review`. The script names the session after the brief's first line (or `--name`), and prints the session id on stderr. `-p` makes the run non-interactive, so Claude leaves it out of `claude --resume`'s picker; give the user the name and session id (`claude --resume "<name>"` opens it in the terminal, and `agentbox claude sync` on the host registers `[… assist]` sessions into Claude Desktop).
 
 ```bash
-# Ask: brief on stdin, Claude's reply on stdout
-ID=$(cat /proc/sys/kernel/random/uuid)
-claude -p --dangerously-skip-permissions --name "[codex assist] Agent persistence review" --session-id "$ID" <<'BRIEF'
+# Run from the repo. SKILL_DIR is this SKILL.md's directory.
+# Ask: prints the session id on stderr and Claude's reply on stdout
+"$SKILL_DIR/scripts/claude-session.mjs" start <<'BRIEF'
+[gemini assist] Agent persistence review
 ...
 BRIEF
 
-# Follow up on the same named session
-claude -p --dangerously-skip-permissions --resume "$ID" <<'BRIEF'
+# Follow up on the same session (fails loudly if another writer holds it)
+"$SKILL_DIR/scripts/claude-session.mjs" resume <session-id> <<'BRIEF'
 ...
 BRIEF
 ```
 
-Choose the name for the actual assignment rather than copying the example verbatim. Preserve it on follow-ups, or use `--name` to name a previously unnamed session. Do not use `--no-session-persistence` for delegated work. Keep the brief under 128 KiB, the Linux limit for a single command argument: point Claude at files and logs instead of pasting them.
+The script ends every message with a note naming the conversation you're in, read from `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID`, which Codex and Antigravity set for the commands they run. The note shows Claude how to read your conversation and, when the user asks, how to message it. Don't add the id yourself.
+
+Choose the name for the actual assignment rather than copying the example verbatim. Keep the brief under 128 KiB, the Linux limit for a single command argument: point Claude at files and logs instead of pasting them.
 
 ### Options
 
 - `--effort LEVEL` — `low`, `medium`, `high`, `xhigh` or `max` (default: `~/.claude/settings.json`)
 - `--model MODEL` — model for this call, e.g. `sonnet`; honor an explicitly requested model and effort on follow-ups too.
-- `--name NAME` — descriptive session name with the `[<your agent> assist]` prefix.
+- `--name NAME` — descriptive session name with the `[<your agent> assist]` prefix (defaults to the brief's first line on `start`).
+- `--tools TOOLS` — pass `--tools default` when resuming a session previously started with a limited tool list.
 
 ## Working together
 
@@ -54,4 +60,4 @@ Choose the name for the actual assignment rather than copying the example verbat
 - Check `git status` and the resulting diff afterwards. For a review, confirm it remained unchanged; for implementation, inspect Claude's changes and validation results. Account for concurrent user work.
 - Verify its claims against code or data before relying on them. If you still disagree after two follow-ups, give the user both positions.
 - Not signed in: ask the user to run `claude` and `/login`.
-- Don't use this if you are Claude Code, or when the request came from Claude Code.
+- Don't use this if you are Claude Code. If a message you received came from a Claude Code session, don't `resume` it: Claude Desktop keeps it open. Put anything for it in your reply, or give it to the user.

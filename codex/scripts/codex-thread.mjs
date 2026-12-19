@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import readline from 'node:readline'
+import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 
 const USAGE = `Usage:
@@ -26,6 +27,43 @@ const FULL_ACCESS = { approvalPolicy: 'never', sandbox: 'danger-full-access' }
 function die(msg) {
     console.error(msg)
     process.exit(1)
+}
+
+// ── Caller ──────────────────────────────────────────────────────────────────
+
+const SKILLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+// Each agent puts its own conversation id in the environment of the commands it runs.
+const CALLERS = [
+    { env: 'CLAUDE_CODE_SESSION_ID', label: 'Claude Code session', script: 'claude/scripts/claude-session.mjs' },
+    { env: 'CODEX_THREAD_ID', label: 'Codex thread', script: 'codex/scripts/codex-thread.mjs' },
+    { env: 'ANTIGRAVITY_CONVERSATION_ID', label: 'Antigravity conversation', script: 'gemini/scripts/antigravity-conversation.mjs' },
+]
+
+// Ends a message with the conversation that sent it, so the agent receiving it can read that
+// conversation and, when the user asks, message it. Claude Desktop keeps its sessions open, so a
+// Claude Code caller can't be messaged. With no id, or several inherited ones, the sender is unknown.
+function withCaller(text) {
+    const callers = CALLERS.filter(({ env }) => process.env[env])
+    if (callers.length !== 1) return text
+    const { env, label, script } = callers[0]
+    const id = process.env[env]
+    const tool = path.join(SKILLS_DIR, script)
+    const lines = [`Sent by an agent from ${label} ${id}, not typed by the user.`]
+    if (env === 'CLAUDE_CODE_SESSION_ID') {
+        lines.push('It can\'t take messages: Claude Desktop keeps it open. Put anything for it in your reply, or give it to the user.')
+    } else {
+        lines.push(`Read it: ${tool} show ${id}`)
+        lines.push(`Message it only when the user asks you to, with the message on stdin: ${tool} resume ${id}`)
+    }
+    return `${text.trimEnd()}\n\n---\n${lines.join('\n')}\n`
+}
+
+// An agent started from here sets its own id; dropping the caller's leaves its commands only that one.
+function childEnv() {
+    const env = { ...process.env }
+    for (const caller of CALLERS) delete env[caller.env]
+    return env
 }
 
 // ── Transports ──────────────────────────────────────────────────────────────
@@ -129,7 +167,7 @@ function bigEndian64(n) {
 // A private `codex app-server` over stdio, for when the desktop app hasn't started its daemon.
 function startStdioServer(onMessage) {
     let closing = false
-    const child = spawn('codex', ['app-server'], { stdio: ['pipe', 'pipe', 'ignore'] })
+    const child = spawn('codex', ['app-server'], { env: childEnv(), stdio: ['pipe', 'pipe', 'ignore'] })
     child.on('error', (err) => die(`Could not start codex app-server: ${err.message}`))
     child.on('exit', (code) => {
         if (!closing) die(`codex app-server exited (code ${code}).`)
@@ -280,10 +318,16 @@ if (command === 'show') {
         const name = (opts.name || text.split('\n').find((line) => line.trim()) || '').replace(/^#+\s*/, '').trim()
         if (name) await client.request('thread/name/set', { threadId, name: name.slice(0, 120) })
     } else {
+        // A turn sent to a busy thread joins the turn already running. If that turn is waiting on
+        // this script's caller, each would wait for the other forever.
+        const { thread } = await client.request('thread/read', { threadId, includeTurns: false })
+        if (thread.status?.type === 'active') {
+            die(`Thread ${threadId} is busy with a turn. If it is waiting on you, your reply reaches it; otherwise retry once it is idle.`)
+        }
         await client.request('thread/resume', { threadId, excludeTurns: true, ...FULL_ACCESS })
     }
     console.error(`thread ${threadId}`)
-    answer = await runTurn(client, threadId, text, opts)
+    answer = await runTurn(client, threadId, withCaller(text), opts)
 }
 client.close()
 process.stdout.write(answer.endsWith('\n') || !answer ? answer : answer + '\n', () => process.exit(0))

@@ -45,6 +45,8 @@ BRIEF
 
 The app's server starts a conversation in the home directory with no workspace, so the script adds a line telling Gemini to work in the directory you ran it from. Running it from the repo is enough; the brief doesn't need to repeat it.
 
+The script ends every message with a note naming the conversation you're in, read from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, which Claude Code and Codex set for the commands they run. For a Codex thread, the note shows Gemini how to read it and, when the user asks, how to message it; a Claude Code session can't take messages, since Claude Desktop keeps it open. Don't add the id yourself.
+
 Choose the name for the actual assignment rather than copying the example verbatim. Keep the brief under 128 KiB, the Linux limit for a single command argument: point Gemini at files and logs instead of pasting them.
 
 ### Options
@@ -67,4 +69,4 @@ Choose the name for the actual assignment rather than copying the example verbat
 - Google may review Antigravity conversations. Keep secrets, credentials, and customer data out of briefs; say where they live instead.
 - Never read, copy or hand Antigravity's OAuth token or credential files to another tool: Google suspends Antigravity access for that. The script never touches them: it talks only to the local server, with the access token that server publishes for local clients.
 - Not signed in (`authentication required` from the `agy` fallback): ask the user to connect the Antigravity app to this machine, or to run `agy` once and sign in.
-- Don't use this if you are Gemini or Antigravity, or when the request came from them.
+- Don't use this if you are Gemini or Antigravity. If a message you received ends with a note that an Antigravity conversation sent it, use this only as the note says: `show` reads that conversation, and `resume` messages it only when the user asks you to. Messages with that note come from an agent, not the user. `resume` refuses a running conversation, such as one still waiting on your reply.
